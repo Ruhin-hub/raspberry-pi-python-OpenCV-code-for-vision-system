@@ -1,0 +1,47 @@
+import cv2
+import os
+
+CAMERA_INDEX = 0
+FRAME_WIDTH = 640
+FRAME_HEIGHT = 480
+SAVE_FOLDER = "calib_images"
+
+os.makedirs(SAVE_FOLDER, exist_ok=True)
+
+cap = cv2.VideoCapture(CAMERA_INDEX)
+cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
+cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+
+if not cap.isOpened():
+    print("[ERROR] Cannot open camera.")
+    raise SystemExit
+
+count = 0
+print("Press 's' to save image")
+print("Press 'q' to quit")
+
+while True:
+    ret, frame = cap.read()
+    if not ret:
+        print("[ERROR] Cannot read frame.")
+        break
+
+    view = frame.copy()
+    cv2.putText(view, f"Saved: {count}", (20, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+    cv2.putText(view, "s = save, q = quit", (20, 60),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 2)
+
+    cv2.imshow("Capture Calibration Images", view)
+    key = cv2.waitKey(1) & 0xFF
+
+    if key == ord('s'):
+        filename = os.path.join(SAVE_FOLDER, f"calib_{count:02d}.jpg")
+        cv2.imwrite(filename, frame)
+        print("[INFO] Saved:", filename)
+        count += 1
+    elif key == ord('q'):
+        break
+
+cap.release()
+cv2.destroyAllWindows()
