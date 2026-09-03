@@ -1,0 +1,285 @@
+import cv2
+import numpy as np
+import json
+import os
+
+# =========================
+# USER SETTINGS
+# =========================
+CAMERA_INDEX = 0
+FRAME_WIDTH = 640
+FRAME_HEIGHT = 480
+
+# Measure these with a ruler/scale in real life
+WORKSPACE_WIDTH_MM = 220.0
+WORKSPACE_HEIGHT_MM = 225.0
+
+# For bird's-eye preview image
+PIXELS_PER_MM = 2.0
+
+# =========================
+# FILE SETTINGS
+# =========================
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+
+CAMERA_MATRIX_FILE = os.path.join(SCRIPT_DIR, "camera_matrix.npy")
+DIST_COEFFS_FILE = os.path.join(SCRIPT_DIR, "distortion_coeffs.npy")
+
+HOMOGRAPHY_WORLD_FILE = os.path.join(SCRIPT_DIR, "homography.npy") # image -> world(mm)
+HOMOGRAPHY_BIRD_FILE = os.path.join(SCRIPT_DIR, "homography_bird.npy") # image -> bird-view pixels
+CALIB_JSON_FILE = os.path.join(SCRIPT_DIR, "homography_info.json")
+
+# Click order:
+# 1 = top-left
+# 2 = top-right
+# 3 = bottom-right
+# 4 = bottom-left
+
+clicked_points = []
+
+camera_matrix = None
+dist_coeffs = None
+undistort_map1 = None
+undistort_map2 = None
+
+def mouse_callback(event, x, y, flags, param):
+    global clicked_points
+    if event == cv2.EVENT_LBUTTONDOWN:
+        if len(clicked_points) < 4:
+            clicked_points.append((x, y))
+
+def draw_points(img, points):
+    out = img.copy()
+    labels = ["1:TL", "2:TR", "3:BR", "4:BL"]
+
+    for i, p in enumerate(points):
+        cv2.circle(out, p, 6, (0, 255, 255), -1)
+        cv2.putText(
+            out, labels[i], (p[0] + 8, p[1] - 8),
+            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2
+        )
+
+    if len(points) > 1:
+        for i in range(len(points) - 1):
+            cv2.line(out, points[i], points[i + 1], (0, 255, 0), 2)
+
+    if len(points) == 4:
+        cv2.line(out, points[3], points[0], (0, 255, 0), 2)
+
+    return out
+
+def load_camera_calibration():
+    global camera_matrix, dist_coeffs
+
+    if not os.path.exists(CAMERA_MATRIX_FILE):
+        print(f"[ERROR] Missing file: {CAMERA_MATRIX_FILE}")
+        return False
+
+    if not os.path.exists(DIST_COEFFS_FILE):
+        print(f"[ERROR] Missing file: {DIST_COEFFS_FILE}")
+        return False
+
+    camera_matrix = np.load(CAMERA_MATRIX_FILE)
+    dist_coeffs = np.load(DIST_COEFFS_FILE)
+
+    print("[INFO] Camera calibration loaded.")
+    return True
+
+def init_undistort_maps(width, height):
+    global undistort_map1, undistort_map2
+
+    new_camera_matrix, _ = cv2.getOptimalNewCameraMatrix(
+        camera_matrix,
+        dist_coeffs,
+        (width, height),
+        1,
+        (width, height)
+    )
+
+    undistort_map1, undistort_map2 = cv2.initUndistortRectifyMap(
+        camera_matrix,
+        dist_coeffs,
+        None,
+        new_camera_matrix,
+        (width, height),
+        cv2.CV_16SC2
+    )
+
+def undistort_frame(frame):
+    return cv2.remap(frame, undistort_map1, undistort_map2, cv2.INTER_LINEAR)
+
+def main():
+    global clicked_points
+
+    if not load_camera_calibration():
+        return
+
+    cap = cv2.VideoCapture(CAMERA_INDEX)
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, FRAME_WIDTH)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, FRAME_HEIGHT)
+
+    try:
+        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    except Exception:
+        pass
+
+    try:
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*'MJPG'))
+    except Exception:
+        pass
+
+    if not cap.isOpened():
+        print("[ERROR] Cannot open camera.")
+        return
+
+    init_undistort_maps(FRAME_WIDTH, FRAME_HEIGHT)
+
+    cv2.namedWindow("Calibration")
+    cv2.setMouseCallback("Calibration", mouse_callback)
+
+    print("Measure your workspace first in mm.")
+    print("This version uses the UNDISTORTED image.")
+    print("Click 4 points in this order:")
+    print(" 1. top-left")
+    print(" 2. top-right")
+    print(" 3. bottom-right")
+    print(" 4. bottom-left")
+    print("Keys:")
+    print(" r = reset points")
+    print(" s = save homography after 4 clicks")
+    print(" q = quit")
+
+    H_world = None
+    H_bird = None
+
+    while True:
+        ret, frame = cap.read()
+        if not ret:
+            print("[ERROR] Failed to read camera frame.")
+            break
+
+        frame = undistort_frame(frame)
+        view = draw_points(frame, clicked_points)
+
+        cv2.putText(
+            view,
+            f"Workspace: {WORKSPACE_WIDTH_MM} mm x {WORKSPACE_HEIGHT_MM} mm",
+            (20, 30),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (0, 200, 255),
+            2
+        )
+        cv2.putText(
+            view,
+            "UNDISTORTED VIEW",
+            (20, 60),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (0, 200, 255),
+            2
+        )
+        cv2.putText(
+            view,
+            "Click order: TL -> TR -> BR -> BL",
+            (20, 90),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (0, 200, 255),
+            2
+        )
+        cv2.putText(
+            view,
+            "r=reset s=save q=quit",
+            (20, 120),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.75,
+            (0, 200, 255),
+            2
+        )
+
+        if len(clicked_points) == 4:
+            image_points = np.array(clicked_points, dtype=np.float32)
+
+            # Real world coordinates in mm
+            world_points = np.array([
+                [0, 0],
+                [WORKSPACE_WIDTH_MM, 0],
+                [WORKSPACE_WIDTH_MM, WORKSPACE_HEIGHT_MM],
+                [0, WORKSPACE_HEIGHT_MM]
+            ], dtype=np.float32)
+
+            bird_w = int(round(WORKSPACE_WIDTH_MM * PIXELS_PER_MM))
+            bird_h = int(round(WORKSPACE_HEIGHT_MM * PIXELS_PER_MM))
+
+            bird_points = np.array([
+                [0, 0],
+                [bird_w - 1, 0],
+                [bird_w - 1, bird_h - 1],
+                [0, bird_h - 1]
+            ], dtype=np.float32)
+
+            H_world = cv2.getPerspectiveTransform(image_points, world_points)
+            H_bird = cv2.getPerspectiveTransform(image_points, bird_points)
+
+            bird_preview = cv2.warpPerspective(frame, H_bird, (bird_w, bird_h))
+            cv2.imshow("Bird View Preview", bird_preview)
+        else:
+            try:
+                cv2.destroyWindow("Bird View Preview")
+            except Exception:
+                pass
+
+        cv2.imshow("Calibration", view)
+
+        key = cv2.waitKey(1) & 0xFF
+
+        if key == ord("q"):
+            break
+
+        elif key == ord("r"):
+            clicked_points = []
+            H_world = None
+            H_bird = None
+            try:
+                cv2.destroyWindow("Bird View Preview")
+            except Exception:
+                pass
+            print("[INFO] Points reset.")
+
+        elif key == ord("s"):
+            if len(clicked_points) != 4 or H_world is None or H_bird is None:
+                print("[WARNING] Please click exactly 4 points first.")
+                continue
+
+            np.save(HOMOGRAPHY_WORLD_FILE, H_world)
+            np.save(HOMOGRAPHY_BIRD_FILE, H_bird)
+
+            info = {
+                "frame_width": FRAME_WIDTH,
+                "frame_height": FRAME_HEIGHT,
+                "workspace_width_mm": WORKSPACE_WIDTH_MM,
+                "workspace_height_mm": WORKSPACE_HEIGHT_MM,
+                "pixels_per_mm": PIXELS_PER_MM,
+                "view_type": "undistorted",
+                "image_points": clicked_points,
+                "world_points_mm": [
+                    [0, 0],
+                    [WORKSPACE_WIDTH_MM, 0],
+                    [WORKSPACE_WIDTH_MM, WORKSPACE_HEIGHT_MM],
+                    [0, WORKSPACE_HEIGHT_MM]
+                ]
+            }
+
+            with open(CALIB_JSON_FILE, "w") as f:
+                json.dump(info, f, indent=2)
+
+            print(f"[INFO] Saved: {HOMOGRAPHY_WORLD_FILE}")
+            print(f"[INFO] Saved: {HOMOGRAPHY_BIRD_FILE}")
+            print(f"[INFO] Saved: {CALIB_JSON_FILE}")
+
+    cap.release()
+    cv2.destroyAllWindows()
+
+if __name__ == "__main__":
+    main()
