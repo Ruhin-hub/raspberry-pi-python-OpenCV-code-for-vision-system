@@ -1,7 +1,3 @@
-
-new_object_detection_dynamic_push_direction.py
-
-
 import cv2
 import numpy as np
 import os
